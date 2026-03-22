@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Product Notifier — scrapes car listing websites hourly and sends
+  new listings to Telegram subscribers.
+
+Parameters:
+  TelegramBotToken:
+    Type: String
+    NoEcho: true
+    Description: Telegram Bot API token from @BotFather
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 120
+    MemorySize: 256
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+        DYNAMODB_SUBSCRIBERS_TABLE: !Ref SubscribersTable
+        DYNAMODB_LISTINGS_TABLE: !Ref ListingsTable
+
+Resources:
+  # ── DynamoDB Tables ──────────────────────────────────────────
+
+  SubscribersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ProductNotifierSubscribers
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: chat_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: chat_id
+          KeyType: HASH
+
+  ListingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ProductNotifierListings
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: listing_id
+          AttributeType: S
+        - AttributeName: source
+          AttributeType: S
+      KeySchema:
+        - AttributeName: listing_id
+          KeyType: HASH
+        - AttributeName: source
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ── Lambda Functions ─────────────────────────────────────────
+
+  ScraperFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handler.scrape_handler
+      CodeUri: .
+      Description: Hourly scraper that finds new car listings
+      Events:
+        HourlyTrigger:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+            Description: Scrape for new car listings every hour
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SubscribersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ListingsTable
+
+  BotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handler.bot_handler
+      CodeUri: .
+      Description: Telegram bot webhook for /start /stop /status
+      FunctionUrlConfig:
+        AuthType: NONE
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SubscribersTable
+
+Outputs:
+  BotWebhookUrl:
+    Description: Set this URL as your Telegram bot webhook
+    Value: !GetAtt BotFunctionUrl.FunctionUrl
+  ScraperFunctionName:
+    Description: Scraper function name (for manual test invocations)
+    Value: !Ref ScraperFunction
